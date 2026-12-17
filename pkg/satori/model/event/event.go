@@ -201,7 +201,7 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	}
 	out := map[string]any{"sn": e.Sn, "type": e.Type, "timestamp": e.Timestamp, "login": e.Login}
 	if e.Login != nil && e.Type != EventTypeLoginAdded && e.Type != EventTypeLoginUpdated && e.Type != EventTypeLoginRemoved {
-		out["login"] = map[string]any{"sn": e.Login.Sn, "platform": e.Login.Platform, "user": e.Login.User}
+		out["login"] = map[string]any{"sn": e.Login.Sn, "platform": e.Login.Platform, "adapter": e.Login.Adapter, "user": e.Login.User}
 	}
 	e.fields.Put(out, "argv", e.Argv, e.Argv != nil)
 	e.fields.Put(out, "button", e.Button, e.Button != nil)
