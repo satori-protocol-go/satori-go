@@ -82,7 +82,7 @@ func TestResourceWire(t *testing.T) {
 	// Decode into a fresh map so its keys describe the current object only.
 	var loginBody map[string]json.RawMessage
 	json.Unmarshal(wire["login"], &loginBody)
-	if len(loginBody) != 3 {
+	if len(loginBody) != 4 {
 		t.Fatalf("event login=%s", wire["login"])
 	}
 	evt.Type = event.EventTypeLoginUpdated
@@ -121,6 +121,17 @@ func TestResourceWire(t *testing.T) {
 		}
 
 	})
+}
+
+func TestMessageCreatedPreservesLoginAdapter(t *testing.T) {
+	evt := event.Event{
+		Type:  event.EventTypeMessageCreated,
+		Login: &login.Login{Platform: "qq", Adapter: "GlycCat", User: &user.User{Id: "bot"}},
+	}
+	wire := object(t, evt)
+	if got := string(object(t, wire["login"])["adapter"]); got != `"GlycCat"` {
+		t.Fatalf("message-created login=%s", wire["login"])
+	}
 }
 
 func TestMessageElementWire(t *testing.T) {
