@@ -1052,25 +1052,9 @@ func TestQQGroupManagement(t *testing.T) {
 				t.Errorf("cursor changed: %q", r.URL.Query().Get("cursor"))
 				w.WriteHeader(400)
 			}
+		case "GET /v2/groups/group/restrict_chat_setting":
+			w.Write([]byte(`{"members":[{"member_openid":"other"},{"member_openid":"muted"}]}`))
 		case "POST /v2/groups/group/restrict_chat_setting":
-			var value dto.QQGroupMuteRequest
-			if err := json.Unmarshal(item.Raw, &value); err != nil {
-				t.Error(err)
-			}
-			if len(value.Members) != 1 || value.Members[0].MemberOpenID != "member" {
-				t.Errorf("mute=%+v", value)
-				w.WriteHeader(400)
-				return true
-			}
-			op := value.Members[0]
-			if op.Op == "add" {
-				expiry, err := time.Parse(time.RFC3339Nano, op.MuteExpireAt)
-				if err != nil || time.Until(expiry) < 8*time.Second || time.Until(expiry) > 11*time.Second {
-					t.Errorf("mute expiry=%s error=%v", op.MuteExpireAt, err)
-				}
-			} else if op.Op != "del" {
-				t.Errorf("mute operation=%s", op.Op)
-			}
 			w.Write([]byte(`{}`))
 		case "GET /guilds/guild":
 			w.Write([]byte(`{"id":"guild","name":"Guild name"}`))
@@ -1085,7 +1069,7 @@ func TestQQGroupManagement(t *testing.T) {
 				t.Errorf("guild mute=%s", item.Raw)
 			}
 			w.WriteHeader(204)
-		case "GET /v2/groups/denied/info":
+		case "GET /v2/groups/denied/info", "GET /v2/groups/denied/restrict_chat_setting":
 			w.WriteHeader(403)
 			w.Write([]byte(`{"err_code":11253}`))
 		default:
@@ -1201,10 +1185,45 @@ func TestQQGroupManagement(t *testing.T) {
 			}
 		})
 	}
-	for _, duration := range []int64{10000, 0} {
-		if _, err := f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "group", "user_id": "member", "duration": duration}); err != nil {
+	for _, tc := range []struct {
+		user, op string
+		duration int64
+	}{
+		{"member", "add", 10000}, {"muted", "update", 10000}, {"muted", "del", 0},
+	} {
+		before := len(f.requests())
+		if _, err := f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "group", "user_id": tc.user, "duration": tc.duration}); err != nil {
 			t.Fatal(err)
 		}
+		calls := f.requests()[before:]
+		if tc.duration > 0 {
+			if len(calls) != 2 || calls[0].Method != "GET" || calls[0].Path != "/v2/groups/group/restrict_chat_setting" {
+				t.Fatalf("mute state calls=%+v", calls)
+			}
+			calls = calls[1:]
+		}
+		if len(calls) != 1 || calls[0].Method != "POST" || calls[0].Path != "/v2/groups/group/restrict_chat_setting" {
+			t.Fatalf("mute calls=%+v", calls)
+		}
+		var value dto.QQGroupMuteRequest
+		if err := json.Unmarshal(calls[0].Raw, &value); err != nil || len(value.Members) != 1 {
+			t.Fatalf("mute=%s error=%v", calls[0].Raw, err)
+		}
+		op := value.Members[0]
+		if op.MemberOpenID != tc.user || op.Op != tc.op || tc.duration == 0 && op.MuteExpireAt != "" {
+			t.Fatalf("mute=%+v want=%+v", op, tc)
+		}
+		if tc.duration > 0 {
+			expiry, err := time.Parse(time.RFC3339Nano, op.MuteExpireAt)
+			if err != nil || time.Until(expiry) < 8*time.Second || time.Until(expiry) > 11*time.Second {
+				t.Errorf("mute expiry=%s error=%v", op.MuteExpireAt, err)
+			}
+		}
+	}
+	before := len(f.requests())
+	_, err = f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "denied", "user_id": "member", "duration": 10000})
+	if calls := f.requests()[before:]; server.StatusFromError(err) != 403 || len(calls) != 1 || calls[0].Method != "GET" {
+		t.Fatalf("mute lookup calls=%+v error=%v", calls, err)
 	}
 	for _, action := range []string{"guild.get", "guild.member.get", "guild.member.list", "guild.member.kick", "guild.member.mute"} {
 		before := len(f.requests())

@@ -417,12 +417,23 @@ func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemb
 		if err != nil {
 			return nil, err
 		}
+		ctx := requestContext(request.Origin)
 		op := dto.QQGroupMuteOperation{Op: "del", MemberOpenID: request.Params.UserID}
 		if duration > 0 {
+			mute, meta, err := state.api.GetQQGroupMuteState(ctx, request.Params.GuildID)
+			if err != nil {
+				return nil, wrapQQResponse(meta, err)
+			}
 			op.Op = "add"
+			for _, member := range mute.Members {
+				if member.MemberOpenID == op.MemberOpenID {
+					op.Op = "update"
+					break
+				}
+			}
 			op.MuteExpireAt = time.Now().UTC().Add(time.Duration(duration) * time.Millisecond).Format(time.RFC3339Nano)
 		}
-		meta, err := state.api.SetQQGroupMemberMute(requestContext(request.Origin), request.Params.GuildID, &dto.QQGroupMuteRequest{Members: []dto.QQGroupMuteOperation{op}})
+		meta, err := state.api.SetQQGroupMemberMute(ctx, request.Params.GuildID, &dto.QQGroupMuteRequest{Members: []dto.QQGroupMuteOperation{op}})
 		return nil, wrapQQResponse(meta, err)
 	}
 	if request.Platform != "qqguild" {
