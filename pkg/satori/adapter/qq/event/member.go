@@ -67,8 +67,12 @@ func (c *Converter) makeGroupMemberEvent(loginValue *login.Login, data map[strin
 		evt.Operator = &user.User{Id: operator}
 	}
 	if eventType == satorievent.EventTypeGuildMemberRequest {
-		requestID := valueAsString(data["join_request_id"])
-		evt.Message = &message.Message{Id: convert.ComposeGroupJoinRequestID(groupID, memberID, requestID)}
+		if data["auto_approved"] != nil {
+			evt.Type = satorievent.EventTypeInternal
+		} else {
+			requestID := valueAsString(data["join_request_id"])
+			evt.Message = &message.Message{Id: convert.ComposeGroupJoinRequestID(groupID, memberID, requestID)}
+		}
 		if timestamp, ok := parseTimestampAny(data["apply_at"]); ok {
 			evt.Timestamp = timestamp
 		}
