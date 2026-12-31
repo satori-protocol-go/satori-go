@@ -363,16 +363,32 @@ func (a *Adapter) handleGuildMemberKick(request *server.Request[server.GuildMemb
 		if err != nil {
 			return nil, err
 		}
-		result, meta, err := state.api.RemoveQQGroupMembers(requestContext(request.Origin), request.Params.GuildID, &dto.QQGroupRemoveRequest{MemberOpenIDs: []string{request.Params.UserID}, AddToMemberBlacklist: request.Params.Permanent.ValueOr(false)})
-		if err != nil {
-			return nil, err
+		ctx := requestContext(request.Origin)
+		groupID := request.Params.GuildID
+		ids := []string{request.Params.UserID}
+		result, meta, removeErr := state.api.RemoveQQGroupMembers(ctx, groupID, &dto.QQGroupRemoveRequest{MemberOpenIDs: ids})
+		var removeFailure *server.Response
+		if removeErr == nil && result.RemoveMembersResult != "success" {
+			removeFailure = server.NewResponse(http.StatusBadGateway, meta.Raw)
+			removeFailure.Header = meta.Header.Clone()
 		}
-		if result.RemoveMembersResult != "success" || len(result.BlacklistFailedOpenIDs) > 0 {
-			response := server.NewResponse(502, meta.Raw)
-			response.Header = meta.Header.Clone()
-			return response, nil
+		if request.Params.Permanent.ValueOr(false) {
+			// QQ can only blacklist non-members, so success also confirms removal on a retry.
+			blacklist, blacklistMeta, blacklistErr := state.api.SetQQGroupMemberBlacklist(ctx, groupID, &dto.QQGroupBlacklistRequest{Op: "add", MemberOpenIDs: ids})
+			if blacklistErr == nil && len(blacklist.FailOpenIDs) == 0 {
+				return nil, nil
+			}
+			if removeErr == nil && removeFailure == nil {
+				if blacklistErr == nil {
+					blacklistErr = blacklistMeta.WrapError("QQ member_blacklist", errors.New("non-empty fail_openids"))
+				}
+				return nil, fmt.Errorf("member was removed from the group but could not be added to the blacklist: %w", blacklistErr)
+			}
 		}
-		return nil, nil
+		if removeFailure != nil {
+			return removeFailure, nil
+		}
+		return nil, removeErr
 	}
 	if request.Platform != "qqguild" {
 		return nil, server.NotFound("guild.member.kick is not supported in current platform")
