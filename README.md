@@ -6,7 +6,7 @@ Satori 协议的 Go 客户端、服务端，以及 QQ / Satori 桥接适配器�
 
 `model` 与 `protocol` 定义资源和传输契约；`client` 负责 API 调用、登录快照和事件接收；`server` 负责路由、下游事件编号与临时资源；`adapter/satori` 将上游 Satori 服务作为下游适配器接入。部署、持久存储、业务幂等和业务重试由上层应用负责。
 
-当前要求 Go 1.25.4 或更高版本，沿用本项目现有工具链基线。依赖固定为 `github.com/WindowsSov8forUs/botgo-plus v0.2.0`，解析到提交 `0decd473af449940151b2145d57f99fabcbc6458`；这是新的原生 SDK 版本，不是历史独立实现的 v1.1.0。仓库不使用绝对路径 `replace`。
+当前要求 Go 1.25.4 或更高版本，沿用本项目现有工具链基线。依赖固定为 `github.com/WindowsSov8forUs/botgo-plus v0.3.0`，解析到提交 `1792234c42b46005a319fb066dd3b2793ecf05d9`；这是新的原生 SDK 版本，不是历史独立实现的 v1.1.0。仓库不使用绝对路径 `replace`。
 
 ## 启动 QQ 适配服务
 
