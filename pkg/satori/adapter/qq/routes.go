@@ -458,6 +458,27 @@ func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemb
 	return map[string]any{}, nil
 }
 
+func (a *Adapter) handleGuildMemberApprove(request *server.Request[server.ApproveParam]) (any, error) {
+	if request.Platform != "qq" {
+		return nil, server.NotFound("guild.member.approve is not supported in current platform")
+	}
+	groupID, memberID, requestID, ok := convert.SplitGroupJoinRequestID(request.Params.MessageID)
+	if !ok {
+		return nil, server.BadRequest("invalid QQ group join request message_id")
+	}
+	state, err := a.resolveRequestState(request.Origin, request.SelfID)
+	if err != nil {
+		return nil, err
+	}
+	approval := &dto.QQGroupJoinApprovalRequest{Op: "approve", JoinRequestID: requestID}
+	if !request.Params.Approve {
+		approval.Op = "decline"
+		approval.RejectReason = request.Params.Comment.ValueOr("")
+	}
+	meta, err := state.api.ReviewQQGroupJoinRequest(requestContext(request.Origin), groupID, memberID, approval)
+	return nil, wrapQQResponse(meta, err)
+}
+
 func (a *Adapter) handleGuildMemberRoleSet(request *server.Request[server.GuildMemberRoleParam]) (any, error) {
 	return a.handleGuildMemberRoleChange(request, true)
 }
@@ -984,7 +1005,7 @@ func (a *Adapter) registerRoutes() {
 	a.RouterMixin.Route(protocol.ApiGuildMemberMute, server.Wrapper(a.handleGuildMemberMute))
 	a.RouterMixin.Route(protocol.ApiGuildMemberRoleSet, server.Wrapper(a.handleGuildMemberRoleSet))
 	a.RouterMixin.Route(protocol.ApiGuildMemberRoleUnset, server.Wrapper(a.handleGuildMemberRoleUnset))
-	a.RouterMixin.Route(protocol.ApiGuildMemberApprove, unsupportedRoute("guild.member.approve"))
+	a.RouterMixin.Route(protocol.ApiGuildMemberApprove, server.Wrapper(a.handleGuildMemberApprove))
 
 	a.RouterMixin.Route(protocol.ApiGuildRoleList, server.Wrapper(a.handleGuildRoleList))
 	a.RouterMixin.Route(protocol.ApiGuildRoleCreate, server.Wrapper(a.handleGuildRoleCreate))
@@ -1068,7 +1089,7 @@ func qqActionError(err error) error {
 
 func unsupportedRoute(action string) server.RouteCall[any, any] {
 	return func(request *server.Request[any]) (any, error) {
-		if request.Platform == "qq" && (action == "guild.approve" || action == "guild.member.approve") {
+		if request.Platform == "qq" && action == "guild.approve" {
 			return nil, server.NewActionError(501, action+" is not implemented by this adapter", nil)
 		}
 		return nil, server.NotFound(action + " is not supported")
