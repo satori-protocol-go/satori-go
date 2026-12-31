@@ -2,6 +2,7 @@ package event
 
 import (
 	"github.com/WindowsSov8forUs/botgo-plus/dto"
+	"github.com/satori-protocol-go/satori-go/pkg/satori/adapter/qq/convert"
 	"github.com/satori-protocol-go/satori-go/pkg/satori/model/channel"
 	satorievent "github.com/satori-protocol-go/satori-go/pkg/satori/model/event"
 	"github.com/satori-protocol-go/satori-go/pkg/satori/model/guild"
@@ -66,7 +67,12 @@ func (c *Converter) makeGroupMemberEvent(loginValue *login.Login, data map[strin
 		evt.Operator = &user.User{Id: operator}
 	}
 	if eventType == satorievent.EventTypeGuildMemberRequest {
-		evt.Message = &message.Message{Id: valueAsString(data["join_request_id"])}
+		if data["auto_approved"] != nil {
+			evt.Type = satorievent.EventTypeInternal
+		} else {
+			requestID := valueAsString(data["join_request_id"])
+			evt.Message = &message.Message{Id: convert.ComposeGroupJoinRequestID(groupID, memberID, requestID)}
+		}
 		if timestamp, ok := parseTimestampAny(data["apply_at"]); ok {
 			evt.Timestamp = timestamp
 		}

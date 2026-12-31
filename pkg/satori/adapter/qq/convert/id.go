@@ -40,6 +40,19 @@ func ComposeChannelCompositeID(dmGuildID string, sourceGuildID string) string {
 	return fmt.Sprintf("%s_%s", dmGuildID, sourceGuildID)
 }
 
+func ComposeGroupJoinRequestID(groupID, memberID, requestID string) string {
+	return groupID + ":" + memberID + ":" + requestID
+}
+
+// Only the two OpenIDs are required. The opaque request ID may itself contain colons.
+func SplitGroupJoinRequestID(id string) (groupID, memberID, requestID string, ok bool) {
+	parts := strings.SplitN(id, ":", 3)
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
+}
+
 func ComposePrivateChannelID(userID string) string {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {

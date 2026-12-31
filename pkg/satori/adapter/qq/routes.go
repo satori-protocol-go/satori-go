@@ -363,16 +363,32 @@ func (a *Adapter) handleGuildMemberKick(request *server.Request[server.GuildMemb
 		if err != nil {
 			return nil, err
 		}
-		result, meta, err := state.api.RemoveQQGroupMembers(requestContext(request.Origin), request.Params.GuildID, &dto.QQGroupRemoveRequest{MemberOpenIDs: []string{request.Params.UserID}, AddToMemberBlacklist: request.Params.Permanent.ValueOr(false)})
-		if err != nil {
-			return nil, err
+		ctx := requestContext(request.Origin)
+		groupID := request.Params.GuildID
+		ids := []string{request.Params.UserID}
+		result, meta, removeErr := state.api.RemoveQQGroupMembers(ctx, groupID, &dto.QQGroupRemoveRequest{MemberOpenIDs: ids})
+		var removeFailure *server.Response
+		if removeErr == nil && result.RemoveMembersResult != "success" {
+			removeFailure = server.NewResponse(http.StatusBadGateway, meta.Raw)
+			removeFailure.Header = meta.Header.Clone()
 		}
-		if result.RemoveMembersResult != "success" || len(result.BlacklistFailedOpenIDs) > 0 {
-			response := server.NewResponse(502, meta.Raw)
-			response.Header = meta.Header.Clone()
-			return response, nil
+		if request.Params.Permanent.ValueOr(false) {
+			// QQ can only blacklist non-members, so success also confirms removal on a retry.
+			blacklist, blacklistMeta, blacklistErr := state.api.SetQQGroupMemberBlacklist(ctx, groupID, &dto.QQGroupBlacklistRequest{Op: "add", MemberOpenIDs: ids})
+			if blacklistErr == nil && len(blacklist.FailOpenIDs) == 0 {
+				return nil, nil
+			}
+			if removeErr == nil && removeFailure == nil {
+				if blacklistErr == nil {
+					blacklistErr = blacklistMeta.WrapError("QQ member_blacklist", errors.New("non-empty fail_openids"))
+				}
+				return nil, fmt.Errorf("member was removed from the group but could not be added to the blacklist: %w", blacklistErr)
+			}
 		}
-		return nil, nil
+		if removeFailure != nil {
+			return removeFailure, nil
+		}
+		return nil, removeErr
 	}
 	if request.Platform != "qqguild" {
 		return nil, server.NotFound("guild.member.kick is not supported in current platform")
@@ -401,12 +417,23 @@ func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemb
 		if err != nil {
 			return nil, err
 		}
+		ctx := requestContext(request.Origin)
 		op := dto.QQGroupMuteOperation{Op: "del", MemberOpenID: request.Params.UserID}
 		if duration > 0 {
+			mute, meta, err := state.api.GetQQGroupMuteState(ctx, request.Params.GuildID)
+			if err != nil {
+				return nil, wrapQQResponse(meta, err)
+			}
 			op.Op = "add"
+			for _, member := range mute.Members {
+				if member.MemberOpenID == op.MemberOpenID {
+					op.Op = "update"
+					break
+				}
+			}
 			op.MuteExpireAt = time.Now().UTC().Add(time.Duration(duration) * time.Millisecond).Format(time.RFC3339Nano)
 		}
-		meta, err := state.api.SetQQGroupMemberMute(requestContext(request.Origin), request.Params.GuildID, &dto.QQGroupMuteRequest{Members: []dto.QQGroupMuteOperation{op}})
+		meta, err := state.api.SetQQGroupMemberMute(ctx, request.Params.GuildID, &dto.QQGroupMuteRequest{Members: []dto.QQGroupMuteOperation{op}})
 		return nil, wrapQQResponse(meta, err)
 	}
 	if request.Platform != "qqguild" {
@@ -429,6 +456,27 @@ func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemb
 		return nil, err
 	}
 	return map[string]any{}, nil
+}
+
+func (a *Adapter) handleGuildMemberApprove(request *server.Request[server.ApproveParam]) (any, error) {
+	if request.Platform != "qq" {
+		return nil, server.NotFound("guild.member.approve is not supported in current platform")
+	}
+	groupID, memberID, requestID, ok := convert.SplitGroupJoinRequestID(request.Params.MessageID)
+	if !ok {
+		return nil, server.BadRequest("invalid QQ group join request message_id")
+	}
+	state, err := a.resolveRequestState(request.Origin, request.SelfID)
+	if err != nil {
+		return nil, err
+	}
+	approval := &dto.QQGroupJoinApprovalRequest{Op: "approve", JoinRequestID: requestID}
+	if !request.Params.Approve {
+		approval.Op = "decline"
+		approval.RejectReason = request.Params.Comment.ValueOr("")
+	}
+	meta, err := state.api.ReviewQQGroupJoinRequest(requestContext(request.Origin), groupID, memberID, approval)
+	return nil, wrapQQResponse(meta, err)
 }
 
 func (a *Adapter) handleGuildMemberRoleSet(request *server.Request[server.GuildMemberRoleParam]) (any, error) {
@@ -957,7 +1005,7 @@ func (a *Adapter) registerRoutes() {
 	a.RouterMixin.Route(protocol.ApiGuildMemberMute, server.Wrapper(a.handleGuildMemberMute))
 	a.RouterMixin.Route(protocol.ApiGuildMemberRoleSet, server.Wrapper(a.handleGuildMemberRoleSet))
 	a.RouterMixin.Route(protocol.ApiGuildMemberRoleUnset, server.Wrapper(a.handleGuildMemberRoleUnset))
-	a.RouterMixin.Route(protocol.ApiGuildMemberApprove, unsupportedRoute("guild.member.approve"))
+	a.RouterMixin.Route(protocol.ApiGuildMemberApprove, server.Wrapper(a.handleGuildMemberApprove))
 
 	a.RouterMixin.Route(protocol.ApiGuildRoleList, server.Wrapper(a.handleGuildRoleList))
 	a.RouterMixin.Route(protocol.ApiGuildRoleCreate, server.Wrapper(a.handleGuildRoleCreate))
@@ -1041,7 +1089,7 @@ func qqActionError(err error) error {
 
 func unsupportedRoute(action string) server.RouteCall[any, any] {
 	return func(request *server.Request[any]) (any, error) {
-		if request.Platform == "qq" && (action == "guild.approve" || action == "guild.member.approve") {
+		if request.Platform == "qq" && action == "guild.approve" {
 			return nil, server.NewActionError(501, action+" is not implemented by this adapter", nil)
 		}
 		return nil, server.NotFound(action + " is not supported")

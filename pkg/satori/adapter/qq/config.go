@@ -30,6 +30,7 @@ var defaultQQFeatures = []string{
 	"guild.member.list",
 	"guild.member.kick",
 	"guild.member.mute",
+	"guild.member.approve",
 	"message.create",
 	"message.delete",
 	"upload.create",

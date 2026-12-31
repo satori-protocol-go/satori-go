@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -435,7 +437,8 @@ func TestQQWebhook(t *testing.T) {
 			"mentions": []any{map[string]any{"id": "opaque", "username": "Bot", "is_you": true}},
 		}, event.EventTypeMessageCreated},
 		{"GROUP_MEMBER_ADD", map[string]any{"group_openid": "group", "member_openid": "member", "member_role": "admin", "op_member_openid": "operator"}, event.EventTypeGuildMemberAdded},
-		{"GROUP_JOIN_REQUEST", map[string]any{"group_openid": "group", "member_openid": "member", "join_request_id": "join-id"}, event.EventTypeGuildMemberRequest},
+		{"GROUP_JOIN_REQUEST", map[string]any{"group_openid": "group", "member_openid": "member", "join_request_id": "join:id+/=="}, event.EventTypeGuildMemberRequest},
+		{"GROUP_JOIN_REQUEST", map[string]any{"group_openid": "group", "member_openid": "member", "join_request_id": "auto-id", "auto_approved": map[string]any{}}, event.EventTypeInternal},
 		{"FUTURE_QQ_EVENT", map[string]any{"opaque": json.Number("9007199254740993")}, event.EventTypeInternal},
 	}
 	for _, tc := range cases {
@@ -474,8 +477,11 @@ func TestQQWebhook(t *testing.T) {
 						}
 					}
 				}
-				if tc.kind == "GROUP_JOIN_REQUEST" && evt.Message.Id != "join-id" {
+				if tc.want == event.EventTypeGuildMemberRequest && (evt.Message == nil || evt.Message.Id != "group:member:join:id+/==") {
 					t.Fatalf("request message=%+v", evt.Message)
+				}
+				if tc.data["auto_approved"] != nil && evt.Message != nil {
+					t.Fatalf("auto-approved request message=%+v", evt.Message)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("converted event timed out")
@@ -551,7 +557,12 @@ func TestQQNativeResponses(t *testing.T) {
 		status           int
 	}{
 		{"channel.mute", "qq", map[string]any{"channel_id": "group"}, 404},
-		{"guild.member.approve", "qq", map[string]any{"message_id": "request", "approve": true}, 501},
+		{"guild.approve", "qq", map[string]any{"message_id": "request", "approve": true}, 501},
+		{"guild.member.approve", "qq", map[string]any{"message_id": "request", "approve": true}, 400},
+		{"guild.member.approve", "qq", map[string]any{"message_id": "group:member", "approve": true}, 400},
+		{"guild.member.approve", "qq", map[string]any{"message_id": ":member:request", "approve": true}, 400},
+		{"guild.member.approve", "qq", map[string]any{"message_id": "group::request", "approve": true}, 400},
+		{"guild.member.approve", "qqguild", map[string]any{"message_id": "group:member:request", "approve": true}, 404},
 		{"message.create", "qq", map[string]any{"channel_id": "denied", "content": "hello"}, 403},
 		{"message.create", "qqguild", map[string]any{"channel_id": "dm_user", "content": `<img src="data:image/png;base64,aW1hZ2U="/>`}, 501},
 	} {
@@ -1052,38 +1063,9 @@ func TestQQGroupManagement(t *testing.T) {
 				t.Errorf("cursor changed: %q", r.URL.Query().Get("cursor"))
 				w.WriteHeader(400)
 			}
-		case "POST /v2/groups/group/batch_remove_members":
-			var value dto.QQGroupRemoveRequest
-			if err := json.Unmarshal(item.Raw, &value); err != nil {
-				t.Error(err)
-			}
-			if len(value.MemberOpenIDs) != 1 || value.MemberOpenIDs[0] != "member" {
-				t.Errorf("remove=%+v", value)
-			}
-			if value.AddToMemberBlacklist {
-				w.Write([]byte(`{"remove_members_result":"success","add_to_member_blacklist_fail_openids":["member"]}`))
-			} else {
-				w.Write([]byte(`{"remove_members_result":"success","add_to_member_blacklist_fail_openids":[]}`))
-			}
-		case "POST /v2/groups/group/restrict_chat_setting":
-			var value dto.QQGroupMuteRequest
-			if err := json.Unmarshal(item.Raw, &value); err != nil {
-				t.Error(err)
-			}
-			if len(value.Members) != 1 || value.Members[0].MemberOpenID != "member" {
-				t.Errorf("mute=%+v", value)
-				w.WriteHeader(400)
-				return true
-			}
-			op := value.Members[0]
-			if op.Op == "add" {
-				expiry, err := time.Parse(time.RFC3339Nano, op.MuteExpireAt)
-				if err != nil || time.Until(expiry) < 8*time.Second || time.Until(expiry) > 11*time.Second {
-					t.Errorf("mute expiry=%s error=%v", op.MuteExpireAt, err)
-				}
-			} else if op.Op != "del" {
-				t.Errorf("mute operation=%s", op.Op)
-			}
+		case "GET /v2/groups/group/restrict_chat_setting":
+			w.Write([]byte(`{"members":[{"member_openid":"other"},{"member_openid":"muted"}]}`))
+		case "POST /v2/groups/group/restrict_chat_setting", "POST /v2/groups/group/approval_join_request/member":
 			w.Write([]byte(`{}`))
 		case "GET /guilds/guild":
 			w.Write([]byte(`{"id":"guild","name":"Guild name"}`))
@@ -1098,7 +1080,7 @@ func TestQQGroupManagement(t *testing.T) {
 				t.Errorf("guild mute=%s", item.Raw)
 			}
 			w.WriteHeader(204)
-		case "GET /v2/groups/denied/info":
+		case "GET /v2/groups/denied/info", "GET /v2/groups/denied/restrict_chat_setting":
 			w.WriteHeader(403)
 			w.Write([]byte(`{"err_code":11253}`))
 		default:
@@ -1134,21 +1116,153 @@ func TestQQGroupManagement(t *testing.T) {
 	if cursor != "" {
 		t.Fatalf("terminal cursor=%q", cursor)
 	}
-	for _, permanent := range []bool{false, true} {
-		result, err = f.call("guild.member.kick", "qq", "bot-123", map[string]any{"guild_id": "group", "user_id": "member", "permanent": permanent})
-		if err != nil {
+	const (
+		removed      = `{"remove_members_result":"success"}`
+		removeFailed = `{"remove_members_result":"failed","detail":"original"}`
+		unavailable  = `{"code":12345,"message":"unavailable"}`
+		blocked      = `{"fail_openids":[]}`
+		blockFailed  = `{"fail_openids":["member"]}`
+		denied       = `{"err_code":11253}`
+	)
+	for _, tc := range []struct {
+		name, remove, blacklist string
+		status                  int
+		trace, body             string
+	}{
+		{"ordinary", removed, "", 200, "", ""},
+		{"ordinary-failure", removeFailed, "", 502, "remove", removeFailed},
+		{"ordinary-error", unavailable, "", 503, "remove", ""},
+		{"permanent", removed, blocked, 200, "", ""},
+		{"blacklist-failure", removed, blockFailed, 502, "blacklist", ""},
+		{"blacklist-error", removed, denied, 403, "blacklist", ""},
+		{"already-removed", removeFailed, blocked, 200, "", ""},
+		{"upstream-error", unavailable, blocked, 200, "", ""},
+		{"both-failed", removeFailed, blockFailed, 502, "remove", removeFailed},
+		{"both-errored", unavailable, denied, 503, "remove", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kick := newQQFixture(t, nil)
+			kick.extra = func(w http.ResponseWriter, r *http.Request, item qqRequest) bool {
+				switch item.Path {
+				case "/v2/groups/group/batch_remove_members":
+					w.Header().Set("X-Tps-trace-ID", "remove")
+					if tc.remove == unavailable {
+						w.WriteHeader(503)
+					}
+					w.Write([]byte(tc.remove))
+				case "/v2/groups/group/member_blacklist":
+					w.Header().Set("X-Tps-trace-ID", "blacklist")
+					w.Write([]byte(tc.blacklist))
+				default:
+					return false
+				}
+				return true
+			}
+			if _, err := kick.adapter.GetLogins(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			before := len(kick.requests())
+			params := map[string]any{"guild_id": "group", "user_id": "member", "permanent": tc.blacklist != ""}
+			if tc.name == "ordinary" {
+				delete(params, "permanent")
+			}
+			result, err := kick.call("guild.member.kick", "qq", "bot-123", params)
+			calls := kick.requests()[before:]
+			paths := []string{"/v2/groups/group/batch_remove_members"}
+			if tc.blacklist != "" {
+				paths = append(paths, "/v2/groups/group/member_blacklist")
+			}
+			if len(calls) != len(paths) {
+				t.Fatalf("calls=%+v want=%v", calls, paths)
+			}
+			for i, call := range calls {
+				if call.Method != "POST" || call.Path != paths[i] || string(call.Fields["member_openids"]) != `["member"]` {
+					t.Fatalf("call %d=%+v want POST %s", i, call, paths[i])
+				}
+			}
+			if len(calls) == 2 && string(calls[1].Fields["op"]) != `"add"` {
+				t.Fatalf("blacklist=%s", calls[1].Raw)
+			}
+			if tc.body != "" {
+				response, ok := result.(*server.Response)
+				if err != nil || !ok || response.StatusCode != tc.status || string(response.Body) != tc.body || response.Header.Get("X-Tps-trace-ID") != tc.trace {
+					t.Fatalf("response=%+v error=%v", result, err)
+				}
+			} else if result != nil || server.StatusFromError(err) != tc.status || server.ErrorHeaders(err).Get("X-Tps-trace-ID") != tc.trace {
+				t.Fatalf("result=%+v error=%v headers=%v", result, err, server.ErrorHeaders(err))
+			}
+			if tc.trace == "blacklist" && (err == nil || !strings.Contains(err.Error(), "member was removed from the group but could not be added to the blacklist")) {
+				t.Fatalf("missing partial failure diagnostic: %v", err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		user, op string
+		duration int64
+	}{
+		{"member", "add", 10000}, {"muted", "update", 10000}, {"muted", "del", 0},
+	} {
+		before := len(f.requests())
+		if _, err := f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "group", "user_id": tc.user, "duration": tc.duration}); err != nil {
 			t.Fatal(err)
 		}
-		if permanent {
-			partial := result.(*server.Response)
-			if partial.StatusCode != 502 || !bytes.Contains(partial.Body, []byte(`"add_to_member_blacklist_fail_openids":["member"]`)) {
-				t.Fatalf("partial removal=%+v", partial)
+		calls := f.requests()[before:]
+		if tc.duration > 0 {
+			if len(calls) != 2 || calls[0].Method != "GET" || calls[0].Path != "/v2/groups/group/restrict_chat_setting" {
+				t.Fatalf("mute state calls=%+v", calls)
+			}
+			calls = calls[1:]
+		}
+		if len(calls) != 1 || calls[0].Method != "POST" || calls[0].Path != "/v2/groups/group/restrict_chat_setting" {
+			t.Fatalf("mute calls=%+v", calls)
+		}
+		var value dto.QQGroupMuteRequest
+		if err := json.Unmarshal(calls[0].Raw, &value); err != nil || len(value.Members) != 1 {
+			t.Fatalf("mute=%s error=%v", calls[0].Raw, err)
+		}
+		op := value.Members[0]
+		if op.MemberOpenID != tc.user || op.Op != tc.op || tc.duration == 0 && op.MuteExpireAt != "" {
+			t.Fatalf("mute=%+v want=%+v", op, tc)
+		}
+		if tc.duration > 0 {
+			expiry, err := time.Parse(time.RFC3339Nano, op.MuteExpireAt)
+			if err != nil || time.Until(expiry) < 8*time.Second || time.Until(expiry) > 11*time.Second {
+				t.Errorf("mute expiry=%s error=%v", op.MuteExpireAt, err)
 			}
 		}
 	}
-	for _, duration := range []int64{10000, 0} {
-		if _, err := f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "group", "user_id": "member", "duration": duration}); err != nil {
-			t.Fatal(err)
+	before := len(f.requests())
+	_, err = f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "denied", "user_id": "member", "duration": 10000})
+	if calls := f.requests()[before:]; server.StatusFromError(err) != 403 || len(calls) != 1 || calls[0].Method != "GET" {
+		t.Fatalf("mute lookup calls=%+v error=%v", calls, err)
+	}
+	logins, err := f.adapter.GetLogins(context.Background())
+	if err != nil || len(logins) != 2 {
+		t.Fatalf("logins=%+v error=%v", logins, err)
+	}
+	for _, login := range logins {
+		if slices.Contains(login.Features, "guild.member.approve") != (login.Platform == "qq") {
+			t.Errorf("%s features=%v", login.Platform, login.Features)
+		}
+	}
+	for _, tc := range []struct {
+		approve     bool
+		id, comment string
+		body        map[string]string
+	}{
+		{true, "join:id+/==", "ignore", map[string]string{"op": "approve", "join_request_id": "join:id+/=="}},
+		{false, "join-id", "reason", map[string]string{"op": "decline", "join_request_id": "join-id", "reject_reason": "reason"}},
+		{false, "", "", map[string]string{"op": "decline"}},
+	} {
+		before := len(f.requests())
+		_, err := f.call("guild.member.approve", "qq", "bot-123", map[string]any{"message_id": "group:member:" + tc.id, "approve": tc.approve, "comment": tc.comment})
+		calls := f.requests()[before:]
+		if err != nil || len(calls) != 1 || calls[0].Method != "POST" || calls[0].Path != "/v2/groups/group/approval_join_request/member" {
+			t.Fatalf("approval calls=%+v error=%v", calls, err)
+		}
+		var body map[string]string
+		if err := json.Unmarshal(calls[0].Raw, &body); err != nil || !maps.Equal(body, tc.body) {
+			t.Fatalf("approval=%s want=%v error=%v", calls[0].Raw, tc.body, err)
 		}
 	}
 	for _, action := range []string{"guild.get", "guild.member.get", "guild.member.list", "guild.member.kick", "guild.member.mute"} {
