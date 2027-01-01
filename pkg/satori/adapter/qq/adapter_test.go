@@ -1076,9 +1076,6 @@ func TestQQGroupManagement(t *testing.T) {
 		case "DELETE /guilds/guild/members/member":
 			w.WriteHeader(204)
 		case "PATCH /guilds/guild/members/member/mute":
-			if string(item.Fields["mute_seconds"]) != `"10"` {
-				t.Errorf("guild mute=%s", item.Raw)
-			}
 			w.WriteHeader(204)
 		case "GET /v2/groups/denied/info", "GET /v2/groups/denied/restrict_chat_setting":
 			w.WriteHeader(403)
@@ -1200,9 +1197,11 @@ func TestQQGroupManagement(t *testing.T) {
 		user, op string
 		duration int64
 	}{
-		{"member", "add", 10000}, {"muted", "update", 10000}, {"muted", "del", 0},
+		{"member", "add", 1500}, {"muted", "update", 10000}, {"muted", "del", 0},
+		{"member", "add", (30 * 24 * time.Hour).Milliseconds()},
 	} {
 		before := len(f.requests())
+		start := time.Now()
 		if _, err := f.call("guild.member.mute", "qq", "bot-123", map[string]any{"guild_id": "group", "user_id": tc.user, "duration": tc.duration}); err != nil {
 			t.Fatal(err)
 		}
@@ -1225,9 +1224,14 @@ func TestQQGroupManagement(t *testing.T) {
 			t.Fatalf("mute=%+v want=%+v", op, tc)
 		}
 		if tc.duration > 0 {
-			expiry, err := time.Parse(time.RFC3339Nano, op.MuteExpireAt)
-			if err != nil || time.Until(expiry) < 8*time.Second || time.Until(expiry) > 11*time.Second {
-				t.Errorf("mute expiry=%s error=%v", op.MuteExpireAt, err)
+			expiry, err := time.Parse(time.RFC3339, op.MuteExpireAt)
+			duration := time.Duration(tc.duration) * time.Millisecond
+			earliest, latest := start.Add(duration), time.Now().Add(duration+time.Second)
+			if duration == 30*24*time.Hour {
+				earliest, latest = earliest.Truncate(time.Second), time.Now().Add(duration)
+			}
+			if err != nil || expiry.Format(time.RFC3339) != op.MuteExpireAt || expiry.Before(earliest) || expiry.After(latest) {
+				t.Errorf("mute expiry=%s want %v to %v, error=%v", op.MuteExpireAt, earliest, latest, err)
 			}
 		}
 	}
@@ -1265,9 +1269,22 @@ func TestQQGroupManagement(t *testing.T) {
 			t.Fatalf("approval=%s want=%v error=%v", calls[0].Raw, tc.body, err)
 		}
 	}
-	for _, action := range []string{"guild.get", "guild.member.get", "guild.member.list", "guild.member.kick", "guild.member.mute"} {
+	for _, tc := range []struct {
+		millis  json.Number
+		seconds string
+	}{
+		{"0", `"0"`}, {"0.5", `"1"`}, {"999", `"1"`}, {"1000.1", `"2"`}, {"10000", `"10"`},
+	} {
 		before := len(f.requests())
-		_, err := f.call(action, "qqguild", "bot-123", map[string]any{"guild_id": "guild", "user_id": "member", "duration": 10000})
+		_, err := f.call("guild.member.mute", "qqguild", "bot-123", map[string]any{"guild_id": "guild", "user_id": "member", "duration": tc.millis})
+		calls := f.requests()[before:]
+		if err != nil || len(calls) != 1 || calls[0].Path != "/guilds/guild/members/member/mute" || string(calls[0].Fields["mute_seconds"]) != tc.seconds {
+			t.Fatalf("guild mute %s ms: calls=%+v error=%v", tc.millis, calls, err)
+		}
+	}
+	for _, action := range []string{"guild.get", "guild.member.get", "guild.member.list", "guild.member.kick"} {
+		before := len(f.requests())
+		_, err := f.call(action, "qqguild", "bot-123", map[string]any{"guild_id": "guild", "user_id": "member"})
 		if err != nil {
 			t.Fatalf("guild action %s: %v", action, err)
 		}
