@@ -408,9 +408,12 @@ func (a *Adapter) handleGuildMemberKick(request *server.Request[server.GuildMemb
 }
 
 func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemberMuteParam]) (any, error) {
+	duration := request.Params.Duration
+	if duration < 0 {
+		return nil, server.BadRequest("mute duration must be non-negative")
+	}
 	if request.Platform == "qq" {
-		duration := request.Params.Duration
-		if duration < 0 || duration > math.MaxInt64/int64(time.Millisecond) {
+		if duration > math.MaxInt64/int64(time.Millisecond) {
 			return nil, server.BadRequest("mute duration is outside the supported millisecond range")
 		}
 		state, err := a.resolveRequestState(request.Origin, request.SelfID)
@@ -431,7 +434,14 @@ func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemb
 					break
 				}
 			}
-			op.MuteExpireAt = time.Now().UTC().Add(time.Duration(duration) * time.Millisecond).Format(time.RFC3339Nano)
+			const maxMute = 30 * 24 * time.Hour
+			now := time.Now().UTC()
+			expiry := now.Add(time.Duration(duration) * time.Millisecond)
+			// Don't round a valid request past 30 days. QQ validates longer durations.
+			if expiry.Nanosecond() != 0 && (duration > maxMute.Milliseconds() || expiry.Unix() < now.Add(maxMute).Unix()) {
+				expiry = expiry.Add(time.Second)
+			}
+			op.MuteExpireAt = expiry.Format(time.RFC3339)
 		}
 		meta, err := state.api.SetQQGroupMemberMute(ctx, request.Params.GuildID, &dto.QQGroupMuteRequest{Members: []dto.QQGroupMuteOperation{op}})
 		return nil, wrapQQResponse(meta, err)
@@ -447,9 +457,9 @@ func (a *Adapter) handleGuildMemberMute(request *server.Request[server.GuildMemb
 	guildID := request.Params.GuildID
 	userID := request.Params.UserID
 
-	seconds := int64(0)
-	if request.Params.Duration > 0 {
-		seconds = request.Params.Duration / 1000
+	seconds := duration / 1000
+	if duration%1000 != 0 {
+		seconds++
 	}
 	mute := &dto.UpdateGuildMute{MuteSeconds: strconv.FormatInt(seconds, 10)}
 	if err := api.MemberMute(requestContext(request.Origin), convert.SplitGuildCompositeID(guildID), userID, mute); err != nil {

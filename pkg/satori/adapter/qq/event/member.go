@@ -1,8 +1,11 @@
 package event
 
 import (
+	"strings"
+
 	"github.com/WindowsSov8forUs/botgo-plus/dto"
 	"github.com/satori-protocol-go/satori-go/pkg/satori/adapter/qq/convert"
+	"github.com/satori-protocol-go/satori-go/pkg/satori/internal/xhtml"
 	"github.com/satori-protocol-go/satori-go/pkg/satori/model/channel"
 	satorievent "github.com/satori-protocol-go/satori-go/pkg/satori/model/event"
 	"github.com/satori-protocol-go/satori-go/pkg/satori/model/guild"
@@ -71,11 +74,31 @@ func (c *Converter) makeGroupMemberEvent(loginValue *login.Login, data map[strin
 			evt.Type = satorievent.EventTypeInternal
 		} else {
 			requestID := valueAsString(data["join_request_id"])
-			evt.Message = &message.Message{Id: convert.ComposeGroupJoinRequestID(groupID, memberID, requestID)}
+			evt.Message = &message.Message{
+				Id:      convert.ComposeGroupJoinRequestID(groupID, memberID, requestID),
+				Content: groupJoinContent(objectValue(data["verify_info"])),
+			}
 		}
 		if timestamp, ok := parseTimestampAny(data["apply_at"]); ok {
 			evt.Timestamp = timestamp
 		}
 	}
 	return evt
+}
+
+func groupJoinContent(info map[string]any) string {
+	if text, ok := info["verify_message"].(string); ok && text != "" {
+		return xhtml.Escape(text, false)
+	}
+	questions, _ := info["review_qa_list"].([]any)
+	var lines []string
+	for _, item := range questions {
+		qa := objectValue(item)
+		question, _ := qa["question"].(string)
+		answer, _ := qa["answer"].(string)
+		if question != "" || answer != "" {
+			lines = append(lines, "Q: "+question, "A: "+answer)
+		}
+	}
+	return xhtml.Escape(strings.Join(lines, "\n"), false)
 }

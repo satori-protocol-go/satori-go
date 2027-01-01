@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"math"
+	"strconv"
 
 	"github.com/satori-protocol-go/satori-go/pkg/satori/model"
 	"github.com/satori-protocol-go/satori-go/pkg/satori/protocol"
@@ -50,9 +53,36 @@ type ChannelUpdateParam struct {
 	Data      model.Channel `json:"data"`
 }
 
+type muteMilliseconds struct{ target *int64 }
+
+func (d muteMilliseconds) UnmarshalJSON(data []byte) error {
+	// Preserve exact integers, overflow errors and the default handling of null.
+	if !bytes.ContainsAny(data, ".eE") {
+		return json.Unmarshal(data, d.target)
+	}
+	ms, err := strconv.ParseFloat(string(data), 64)
+	if err != nil {
+		return err
+	}
+	if ms < math.MinInt64 || ms >= 1<<63 {
+		return strconv.ErrRange
+	}
+	// Round away from zero so a negative fraction cannot become an unmute.
+	*d.target = int64(math.Copysign(math.Ceil(math.Abs(ms)), ms))
+	return nil
+}
+
 type ChannelMuteParam struct {
 	ChannelID string `json:"channel_id"`
 	Duration  int64  `json:"duration"`
+}
+
+func (p *ChannelMuteParam) UnmarshalJSON(data []byte) error {
+	type plain ChannelMuteParam
+	return json.Unmarshal(data, &struct {
+		*plain
+		Duration muteMilliseconds `json:"duration"`
+	}{(*plain)(p), muteMilliseconds{&p.Duration}})
 }
 
 type UserChannelCreateParam struct {
@@ -102,6 +132,14 @@ type GuildMemberMuteParam struct {
 	GuildID  string `json:"guild_id"`
 	UserID   string `json:"user_id"`
 	Duration int64  `json:"duration"`
+}
+
+func (p *GuildMemberMuteParam) UnmarshalJSON(data []byte) error {
+	type plain GuildMemberMuteParam
+	return json.Unmarshal(data, &struct {
+		*plain
+		Duration muteMilliseconds `json:"duration"`
+	}{(*plain)(p), muteMilliseconds{&p.Duration}})
 }
 
 type GuildMemberRoleParam struct {
