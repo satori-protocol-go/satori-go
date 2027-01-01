@@ -438,6 +438,17 @@ func TestQQWebhook(t *testing.T) {
 		}, event.EventTypeMessageCreated},
 		{"GROUP_MEMBER_ADD", map[string]any{"group_openid": "group", "member_openid": "member", "member_role": "admin", "op_member_openid": "operator"}, event.EventTypeGuildMemberAdded},
 		{"GROUP_JOIN_REQUEST", map[string]any{"group_openid": "group", "member_openid": "member", "join_request_id": "join:id+/=="}, event.EventTypeGuildMemberRequest},
+		{"GROUP_JOIN_REQUEST", map[string]any{
+			"group_openid": "group", "member_openid": "member", "join_request_id": "text",
+			"verify_info": map[string]any{"method": "verify_message", "verify_message": `<at id="all"/> & hello`},
+		}, event.EventTypeGuildMemberRequest},
+		{"GROUP_JOIN_REQUEST", map[string]any{
+			"group_openid": "group", "member_openid": "member", "join_request_id": "qa",
+			"verify_info": map[string]any{"method": "admin_review_qa", "review_qa_list": []any{
+				map[string]string{"question": "Name & age?", "answer": "<at/>"},
+				map[string]string{"question": "1 < 2?", "answer": "2 > 1"},
+			}},
+		}, event.EventTypeGuildMemberRequest},
 		{"GROUP_JOIN_REQUEST", map[string]any{"group_openid": "group", "member_openid": "member", "join_request_id": "auto-id", "auto_approved": map[string]any{}}, event.EventTypeInternal},
 		{"FUTURE_QQ_EVENT", map[string]any{"opaque": json.Number("9007199254740993")}, event.EventTypeInternal},
 	}
@@ -477,8 +488,15 @@ func TestQQWebhook(t *testing.T) {
 						}
 					}
 				}
-				if tc.want == event.EventTypeGuildMemberRequest && (evt.Message == nil || evt.Message.Id != "group:member:join:id+/==") {
-					t.Fatalf("request message=%+v", evt.Message)
+				if tc.want == event.EventTypeGuildMemberRequest {
+					id := tc.data["join_request_id"].(string)
+					want := map[string]string{
+						"text": `&lt;at id="all"/&gt; &amp; hello`,
+						"qa":   "Q: Name &amp; age?\nA: &lt;at/&gt;\nQ: 1 &lt; 2?\nA: 2 &gt; 1",
+					}[id]
+					if evt.Message == nil || evt.Message.Id != "group:member:"+id || evt.Message.Content != want {
+						t.Fatalf("request message=%+v, want content %q", evt.Message, want)
+					}
 				}
 				if tc.data["auto_approved"] != nil && evt.Message != nil {
 					t.Fatalf("auto-approved request message=%+v", evt.Message)
