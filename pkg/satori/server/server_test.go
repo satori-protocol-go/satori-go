@@ -119,6 +119,9 @@ func TestServerHTTP(t *testing.T) {
 	srv.Route(protocol.ApiMessageList, satoriserver.Wrapper(func(r *satoriserver.Request[satoriserver.MessageListParam]) (any, error) {
 		return map[string]int64{"value": r.Params.Limit.ValueOr(0)}, nil
 	}))
+	srv.Route(protocol.ApiChannelMute, satoriserver.Wrapper(func(r *satoriserver.Request[satoriserver.ChannelMuteParam]) (any, error) {
+		return map[string]int64{"value": r.Params.Duration}, nil
+	}))
 	srv.Route(protocol.ApiGuildMemberMute, satoriserver.Wrapper(func(r *satoriserver.Request[satoriserver.GuildMemberMuteParam]) (any, error) {
 		return map[string]int64{"value": r.Params.Duration}, nil
 	}))
@@ -165,15 +168,24 @@ func TestServerHTTP(t *testing.T) {
 			}
 		})
 	}
-	for _, value := range []string{"0", "100", "9007199254740993", "9223372036854775807", `"10"`, "1.5"} {
-		for _, tc := range []struct{ action, field string }{{"message.list", "limit"}, {"guild.member.mute", "duration"}} {
-			w := request(h, "POST", "/v1/"+tc.action, `{"`+tc.field+`":`+value+`}`, "Bearer fixture")
-			want := 200
-			if value == `"10"` || value == "1.5" {
-				want = 400
-			}
-			if w.Code != want || (want == 200 && w.Body.String() != `{"value":`+value+`}`) {
-				t.Fatalf("%s=%s: %d %s", tc.field, value, w.Code, w.Body)
+	for _, tc := range []struct{ input, limit, duration string }{
+		{"0", "0", "0"}, {"100", "100", "100"}, {`"10"`, "", ""},
+		{"9007199254740993", "9007199254740993", "9007199254740993"},
+		{"9223372036854775807", "9223372036854775807", "9223372036854775807"},
+		{"1.5", "", "2"}, {"60000.0", "", "60000"}, {"1500.5", "", "1501"}, {"-0.01", "", "-1"},
+	} {
+		for _, route := range []struct{ action, field, want string }{
+			{"message.list", "limit", tc.limit},
+			{"guild.member.mute", "duration", tc.duration},
+			{"channel.mute", "duration", tc.duration},
+		} {
+			w := request(h, "POST", "/v1/"+route.action, `{"`+route.field+`":`+tc.input+`}`, "Bearer fixture")
+			if route.want == "" {
+				if w.Code != 400 {
+					t.Errorf("%s %s=%s: expected 400, got %d", route.action, route.field, tc.input, w.Code)
+				}
+			} else if w.Code != 200 || w.Body.String() != `{"value":`+route.want+`}` {
+				t.Errorf("%s %s=%s: got %d %s, want %s", route.action, route.field, tc.input, w.Code, w.Body, route.want)
 			}
 		}
 	}
